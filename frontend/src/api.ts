@@ -74,6 +74,37 @@ export async function loginAPI(username: string, password: string): Promise<{ su
   }
 }
 
+// ---------- زراير الأصناف السريعة في شاشة البيع ----------
+export interface QuickItem {
+  label: string;
+  item_name: string;
+  karat: number;
+}
+
+export async function fetchQuickItems(): Promise<QuickItem[] | null> {
+  try {
+    const res = await apiFetch(`${API_BASE}/shop/quick-items`);
+    if (res.ok) return (await res.json()).items;
+  } catch (e) {
+    console.warn('quick items offline:', e);
+  }
+  return null;
+}
+
+export async function saveQuickItems(items: QuickItem[]): Promise<{ ok: boolean; items?: QuickItem[]; error?: string }> {
+  try {
+    const res = await apiFetch(`${API_BASE}/shop/quick-items`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ items }),
+    });
+    if (!res.ok) return { ok: false, error: await readError(res, 'تعذر حفظ الزراير') };
+    return { ok: true, items: (await res.json()).items };
+  } catch {
+    return { ok: false, error: 'تعذر الاتصال بالسيرفر' };
+  }
+}
+
 export async function fetchShopInfo(shopId?: number): Promise<ShopInfo> {
   const targetId = shopId || (() => {
     try {

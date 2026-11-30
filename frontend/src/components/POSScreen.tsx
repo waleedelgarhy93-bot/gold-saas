@@ -1,15 +1,24 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import type { GoldPrices, POSItem, Invoice, InventoryItem, ShopInfo } from '../types';
 import { 
   Plus, Trash2, ShoppingBag, ArrowDownLeft, Camera, Printer, 
-  Send, Sparkles, User, CheckCircle2, Package, Phone, X, Search, FileDown, Mic
+  Send, Sparkles, User, CheckCircle2, Package, Phone, X, Search, FileDown, Mic, Pencil, FilePlus2
 } from 'lucide-react';
-import { createInvoiceAPI, fetchInventory } from '../api';
+import { createInvoiceAPI, fetchInventory, fetchQuickItems, type QuickItem } from '../api';
+import { QuickItemsEditor } from './QuickItemsEditor';
 import { downloadInvoicePDF, sendInvoiceViaWhatsApp } from '../utils/pdfGenerator';
 import { VoicePOSAssistantModal, type VoiceExtractedData } from './VoicePOSAssistantModal';
 import { FieldVoiceButton } from './FieldVoiceButton';
 import type { FieldVoiceType } from '../utils/arabicVoiceParser';
 import { normalizeNumber } from '../utils/numbers';
+
+const FALLBACK_QUICK_ITEMS: QuickItem[] = [
+  { label: 'غويشة 21', item_name: 'غويشة عيار 21', karat: 21 },
+  { label: 'خاتم 21', item_name: 'خاتم عيار 21', karat: 21 },
+  { label: 'خاتم 18', item_name: 'خاتم عيار 18', karat: 18 },
+  { label: 'سلسلة 21', item_name: 'سلسلة عيار 21', karat: 21 },
+  { label: 'سبيكة 24', item_name: 'سبيكة عيار 24', karat: 24 },
+];
 
 interface POSScreenProps {
   prices: GoldPrices;
@@ -36,6 +45,14 @@ export const POSScreen: React.FC<POSScreenProps> = ({
   const [discount, setDiscount] = useState<number>(0);
   const [notes, setNotes] = useState('');
   const [successInvoice, setSuccessInvoice] = useState<Invoice | null>(null);
+  // منع الحفظ مرتين لو الزرار اتداس مرتين بسرعة (كان بيحفظ فاتورتين ويفتح الطباعة مرتين)
+  const [saving, setSaving] = useState(false);
+  const savingRef = useRef(false);
+  // زراير الأصناف السريعة (بتتحفظ للمحل على السيرفر)
+  const [quickItems, setQuickItems] = useState<QuickItem[]>(FALLBACK_QUICK_ITEMS);
+  const [isQuickEditorOpen, setIsQuickEditorOpen] = useState(false);
+  // المصنعية كنسبة من سعر الجرام (اختياري)
+  const [workPct, setWorkPct] = useState('');
 
   // Default Item in progress
   const [itemName, setItemName] = useState('غويشة عيار 21');
@@ -113,6 +130,25 @@ export const POSScreen: React.FC<POSScreenProps> = ({
   const defaultUnitPrice = getPricePerGram(karat, invoiceType);
   const effectiveUnitPrice = priceInput.trim() !== '' ? (parseFloat(priceInput) || 0) : defaultUnitPrice;
 
+  useEffect(() => {
+    fetchQuickItems().then((list) => { if (list) setQuickItems(list); });
+  }, []);
+
+  // لو المصنعية متحددة كنسبة: تتحسب من سعر الجرام، وتتحدث لو العيار أو السعر اتغير
+  const workPctNum = parseFloat(normalizeNumber(workPct)) || 0;
+  useEffect(() => {
+    if (workPctNum > 0) {
+      setWorkmanship(String(Math.round(effectiveUnitPrice * workPctNum) / 100));
+    }
+  }, [workPctNum, effectiveUnitPrice]);
+
+  const applyQuickItem = (q: QuickItem) => {
+    setItemName(q.item_name);
+    setKarat(q.karat);
+    setSelectedStock(null);
+    setPriceInput('');
+  };
+
   const handleApplyVoiceData = (data: VoiceExtractedData) => {
     const targetType = data.invoice_type || 'sale';
     setInvoiceType(targetType);
@@ -168,7 +204,12 @@ export const POSScreen: React.FC<POSScreenProps> = ({
       total_item_price: totalLine,
     };
 
-    setItems((prev) => [...prev, newItem]);
+    if (successInvoice) {
+      resetInvoiceLevel();
+      setItems([newItem]);
+    } else {
+      setItems((prev) => [...prev, newItem]);
+    }
   };
 
   const loadPickerItems = async (section: 'new' | 'scrap', term: string) => {
@@ -264,7 +305,13 @@ export const POSScreen: React.FC<POSScreenProps> = ({
       serial_number: selectedStock?.serial_number || undefined,
     };
 
-    setItems([...items, newItem]);
+    // لو الفاتورة اللي قبلها اتحفظت، الصنف الجديد يبدأ فاتورة جديدة (بدل ما يتضاف على القديمة)
+    if (successInvoice) {
+      resetInvoiceLevel();
+      setItems([newItem]);
+    } else {
+      setItems([...items, newItem]);
+    }
     // Reset weights
     setGrossWeight('');
     setStonesWeight('0.0');
@@ -308,6 +355,11 @@ export const POSScreen: React.FC<POSScreenProps> = ({
   };
 
   const handleSaveInvoice = async (printImmediately = true): Promise<Invoice | null> => {
+    if (savingRef.current) return null; // ضغطة تانية والحفظ لسه شغال
+    if (successInvoice) {
+      alert('الفاتورة دي اتحفظت خلاص. اضغط "فاتورة جديدة" عشان تبدأ فاتورة تانية');
+      return null;
+    }
     if (items.length === 0) {
       alert('من فضلك أضف صنفاً واحداً على الأقل للفاتورة');
       return null;
@@ -343,6 +395,8 @@ export const POSScreen: React.FC<POSScreenProps> = ({
       })),
     };
 
+    savingRef.current = true;
+    setSaving(true);
     try {
       const saved = await createInvoiceAPI(payload);
       setSuccessInvoice(saved);
@@ -358,6 +412,9 @@ export const POSScreen: React.FC<POSScreenProps> = ({
       console.error('Error saving invoice:', e);
       alert(`⚠️ ${e instanceof Error ? e.message : 'لم يتم حفظ الفاتورة'}`);
       return null;
+    } finally {
+      savingRef.current = false;
+      setSaving(false);
     }
   };
 
@@ -455,7 +512,8 @@ export const POSScreen: React.FC<POSScreenProps> = ({
     sendInvoiceViaWhatsApp(targetInvoice, shopInfo, waWindow);
   };
 
-  const handleReset = () => {
+  // تصفير بيانات الفاتورة (العميل والأصناف والدفع) من غير خانات الصنف
+  const resetInvoiceLevel = () => {
     setItems([]);
     setSuccessInvoice(null);
     setDiscount(0);
@@ -464,12 +522,32 @@ export const POSScreen: React.FC<POSScreenProps> = ({
     setCustomerNationalId('');
     setCustomerPhone('');
     setPaidInput('');
+    setPaymentMethod('cash');
+  };
+
+  // "فاتورة جديدة": كل حاجة ترجع زي أول ما الشاشة اتفتحت
+  const handleReset = () => {
+    resetInvoiceLevel();
     setSelectedStock(null);
     setPriceInput('');
+    setItemName('غويشة عيار 21');
+    setKarat(21);
+    setGrossWeight('');
+    setStonesWeight('0.0');
+    setWorkmanship('120');
+    setWorkPct('');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-6">
+      {isQuickEditorOpen && (
+        <QuickItemsEditor
+          items={quickItems}
+          onClose={() => setIsQuickEditorOpen(false)}
+          onSaved={setQuickItems}
+        />
+      )}
       {/* Success Notification Bar */}
       {successInvoice && (
         <div className="bg-emerald-950/80 border border-emerald-500/50 rounded-xl p-4 flex flex-wrap items-center justify-between gap-4 text-emerald-200">
@@ -518,9 +596,10 @@ export const POSScreen: React.FC<POSScreenProps> = ({
             </button>
             <button
               onClick={handleReset}
-              className="bg-slate-800 hover:bg-slate-700 text-slate-300 px-3 py-1.5 rounded-lg text-xs transition cursor-pointer"
+              className="flex items-center gap-1.5 bg-sky-500 hover:bg-sky-400 text-slate-950 font-bold px-4 py-1.5 rounded-lg text-sm transition cursor-pointer shadow"
             >
-              فاتورة جديدة
+              <FilePlus2 className="w-4 h-4" />
+              <span>فاتورة جديدة</span>
             </button>
           </div>
         </div>
@@ -717,38 +796,33 @@ export const POSScreen: React.FC<POSScreenProps> = ({
                 <Plus className="w-4 h-4 text-amber-400" />
                 <span>إضافة صنف للفاتورة</span>
               </h3>
+            </div>
 
-              {/* Quick Preset Buttons */}
-              <div className="flex items-center gap-1.5 overflow-x-auto text-xs">
+            {/* زراير الأصناف السريعة: المحل بيضيفها ويعدلها بنفسه */}
+            <div className="flex flex-wrap items-center gap-2">
+              {quickItems.map((q, idx) => (
                 <button
+                  key={`${q.label}-${idx}`}
                   type="button"
-                  onClick={() => { setItemName('غويشة عيار 21'); setKarat(21); setWorkmanship('110'); }}
-                  className="bg-slate-800 hover:bg-slate-700 text-slate-300 px-2 py-1 rounded-md text-[11px] cursor-pointer"
+                  onClick={() => applyQuickItem(q)}
+                  className={`px-3 py-2 rounded-xl text-sm font-bold border transition cursor-pointer ${
+                    itemName === q.item_name && karat === q.karat
+                      ? 'bg-amber-500 text-slate-950 border-amber-400'
+                      : 'bg-slate-800 hover:bg-slate-700 text-slate-200 border-slate-700'
+                  }`}
                 >
-                  غويشة 21
+                  {q.label}
                 </button>
-                <button
-                  type="button"
-                  onClick={() => { setItemName('خاتم لازوردي 18'); setKarat(18); setWorkmanship('150'); }}
-                  className="bg-slate-800 hover:bg-slate-700 text-slate-300 px-2 py-1 rounded-md text-[11px] cursor-pointer"
-                >
-                  خاتم 18
-                </button>
-                <button
-                  type="button"
-                  onClick={() => { setItemName('سبيكة BTC 10g عيار 24'); setKarat(24); setGrossWeight('10.0'); setWorkmanship('65'); }}
-                  className="bg-slate-800 hover:bg-slate-700 text-slate-300 px-2 py-1 rounded-md text-[11px] cursor-pointer"
-                >
-                  سبيكة BTC
-                </button>
-                <button
-                  type="button"
-                  onClick={() => { setItemName('جنيه ذهب 8g عيار 21'); setKarat(21); setGrossWeight('8.0'); setWorkmanship('60'); }}
-                  className="bg-slate-800 hover:bg-slate-700 text-slate-300 px-2 py-1 rounded-md text-[11px] cursor-pointer"
-                >
-                  جنيه ذهب
-                </button>
-              </div>
+              ))}
+              <button
+                type="button"
+                onClick={() => setIsQuickEditorOpen(true)}
+                className="flex items-center gap-1 px-3 py-2 rounded-xl text-xs text-amber-300 border border-dashed border-amber-500/50 hover:bg-amber-500/10 cursor-pointer"
+                title="إضافة أو حذف زراير الأصناف"
+              >
+                <Pencil className="w-3.5 h-3.5" />
+                <span>تعديل الزراير</span>
+              </button>
             </div>
 
             {invoiceType === 'sale' && (
@@ -913,7 +987,7 @@ export const POSScreen: React.FC<POSScreenProps> = ({
                     inputMode="decimal"
                         step="1"
                         value={workmanship}
-                        onChange={(e) => setWorkmanship(normalizeNumber(e.target.value))}
+                        onChange={(e) => { setWorkPct(''); setWorkmanship(normalizeNumber(e.target.value)); }}
                         onFocus={() => setActiveVoiceField({ id: 'workmanship', label: 'المصنعية', type: 'money', setter: setWorkmanship })}
                         placeholder="120"
                         className="w-full bg-slate-900 border border-slate-700 rounded-xl pl-9 pr-3 py-2 text-sm font-mono text-slate-200 focus:outline-none focus:border-amber-500"
@@ -921,10 +995,29 @@ export const POSScreen: React.FC<POSScreenProps> = ({
                       <FieldVoiceButton
                         fieldType="money"
                         fieldLabel="المصنعية"
-                        onValueChange={setWorkmanship}
+                        onValueChange={(v) => { setWorkPct(''); setWorkmanship(v); }}
                         className="absolute left-2 top-1/2 -translate-y-1/2"
                       />
                     </div>
+                    <div className="flex items-center gap-1.5 mt-1.5">
+                      <span className="text-[11px] text-slate-400 shrink-0">أو نسبة</span>
+                      <div className="relative w-20">
+                        <input
+                          type="text"
+                          inputMode="decimal"
+                          value={workPct}
+                          onChange={(e) => setWorkPct(normalizeNumber(e.target.value))}
+                          placeholder="5"
+                          className="w-full bg-slate-900 border border-sky-500/40 rounded-lg pr-2 pl-6 py-1 text-sm font-mono text-sky-300 focus:outline-none focus:border-sky-400"
+                        />
+                        <span className="absolute left-2 top-1/2 -translate-y-1/2 text-sky-300 text-xs">%</span>
+                      </div>
+                    </div>
+                    {workPctNum > 0 && (
+                      <p className="text-[10px] text-sky-300 mt-1">
+                        {workPctNum}% من سعر الجرام = {(Math.round(effectiveUnitPrice * workPctNum) / 100).toLocaleString()} ج.م للجرام
+                      </p>
+                    )}
                   </div>
 
                   <div>
@@ -1146,14 +1239,26 @@ export const POSScreen: React.FC<POSScreenProps> = ({
 
             {/* Action Buttons */}
             <div className="space-y-2 pt-2">
-              <button
-                type="button"
-                onClick={() => handleSaveInvoice(true)}
-                className="w-full flex items-center justify-center gap-2 bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-400 hover:to-amber-500 text-slate-950 font-bold py-3 rounded-xl shadow-lg shadow-amber-500/20 transition cursor-pointer"
-              >
-                <Printer className="w-4 h-4 stroke-[2.5]" />
-                <span>حفظ وطباعة الفاتورة</span>
-              </button>
+              {successInvoice ? (
+                <button
+                  type="button"
+                  onClick={handleReset}
+                  className="w-full flex items-center justify-center gap-2 bg-sky-500 hover:bg-sky-400 text-slate-950 font-bold py-3 rounded-xl shadow-lg transition cursor-pointer"
+                >
+                  <FilePlus2 className="w-4 h-4 stroke-[2.5]" />
+                  <span>✅ اتحفظت — ابدأ فاتورة جديدة</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => handleSaveInvoice(true)}
+                  disabled={saving}
+                  className="w-full flex items-center justify-center gap-2 bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-400 hover:to-amber-500 text-slate-950 font-bold py-3 rounded-xl shadow-lg shadow-amber-500/20 transition cursor-pointer disabled:opacity-60 disabled:cursor-wait"
+                >
+                  <Printer className="w-4 h-4 stroke-[2.5]" />
+                  <span>{saving ? 'جاري الحفظ...' : 'حفظ وطباعة الفاتورة'}</span>
+                </button>
+              )}
 
               <button
                 type="button"

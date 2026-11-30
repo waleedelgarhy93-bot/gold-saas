@@ -54,7 +54,9 @@ class Shop(Base):
     is_active = Column(Boolean, default=True)
     opening_cash = Column(Float, default=0.0)
     created_at = Column(DateTime, default=datetime.datetime.utcnow)
-    
+    # زراير الأصناف السريعة في شاشة البيع (JSON) - كل محل بيظبطها لنفسه
+    quick_items = Column(Text, nullable=True)
+
     users = relationship("User", back_populates="shop")
 
 class User(Base):
@@ -291,14 +293,18 @@ def _add_missing_user_columns():
     """يضيف أعمدة المتابعة لجدول المستخدمين في أي قاعدة (SQLite أو PostgreSQL) بدون فقدان بيانات"""
     from sqlalchemy import inspect
     try:
-        existing = {c["name"] for c in inspect(engine).get_columns("users")}
+        insp = inspect(engine)
+        existing = {c["name"] for c in insp.get_columns("users")}
+        shop_cols = {c["name"] for c in insp.get_columns("shops")}
         col_type = "DATETIME" if engine.dialect.name == "sqlite" else "TIMESTAMP"
         with engine.begin() as conn:
             for col in ("last_login_at", "last_seen_at"):
                 if col not in existing:
                     _try_sql(conn, f"ALTER TABLE users ADD COLUMN {col} {col_type}")
+            if "quick_items" not in shop_cols:
+                _try_sql(conn, "ALTER TABLE shops ADD COLUMN quick_items TEXT")
     except Exception as exc:
-        print(f"[db] user activity columns migration failed: {exc}")
+        print(f"[db] added columns migration failed: {exc}")
 
 def init_db():
     last_exc = None

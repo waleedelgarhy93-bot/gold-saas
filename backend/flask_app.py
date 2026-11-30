@@ -4,6 +4,7 @@ Matches FastAPI API routes and JSON contracts 1:1.
 """
 import os
 import re
+import json
 import uuid
 import datetime
 from flask import Flask, request, jsonify, g
@@ -305,6 +306,66 @@ def shop_settings():
                 "is_active": shop.is_active
             }
         })
+    finally:
+        db.close()
+
+# --- Quick item buttons (زراير الأصناف السريعة في شاشة البيع) ---
+DEFAULT_QUICK_ITEMS = [
+    {"label": "غويشة 21", "item_name": "غويشة عيار 21", "karat": 21},
+    {"label": "خاتم 21", "item_name": "خاتم عيار 21", "karat": 21},
+    {"label": "خاتم 18", "item_name": "خاتم عيار 18", "karat": 18},
+    {"label": "سلسلة 21", "item_name": "سلسلة عيار 21", "karat": 21},
+    {"label": "حلق 21", "item_name": "حلق عيار 21", "karat": 21},
+    {"label": "دبلة 21", "item_name": "دبلة عيار 21", "karat": 21},
+    {"label": "سبيكة 24", "item_name": "سبيكة عيار 24", "karat": 24},
+    {"label": "جنيه ذهب", "item_name": "جنيه ذهب عيار 21", "karat": 21},
+]
+MAX_QUICK_ITEMS = 30
+
+def _clean_quick_items(raw):
+    """يرجّع قائمة نضيفة أو يرمي ValueError برسالة عربي"""
+    if not isinstance(raw, list):
+        raise ValueError("بيانات الزراير غلط")
+    if len(raw) > MAX_QUICK_ITEMS:
+        raise ValueError(f"أقصى عدد زراير {MAX_QUICK_ITEMS}")
+    clean = []
+    for it in raw:
+        if not isinstance(it, dict):
+            raise ValueError("بيانات الزراير غلط")
+        item_name = str(it.get("item_name") or "").strip()[:80]
+        label = str(it.get("label") or item_name).strip()[:30]
+        if not item_name:
+            raise ValueError("كل زرار لازم يكون له اسم صنف")
+        karat = int(_num(it.get("karat") or 21))
+        if karat not in (24, 21, 18, 14):
+            raise ValueError(f"العيار في «{label}» لازم يكون 24 أو 21 أو 18 أو 14")
+        clean.append({"label": label, "item_name": item_name, "karat": karat})
+    return clean
+
+@app.route("/api/shop/quick-items", methods=["GET", "PUT"])
+def shop_quick_items():
+    db = get_db()
+    try:
+        shop = db.query(Shop).filter(Shop.id == current_shop_id()).first()
+        if not shop:
+            return jsonify({"detail": "المحل غير مسجل"}), 404
+
+        if request.method == "GET":
+            try:
+                items = json.loads(shop.quick_items) if shop.quick_items else None
+            except ValueError:
+                items = None
+            return jsonify({"items": items if isinstance(items, list) else DEFAULT_QUICK_ITEMS,
+                            "is_default": not isinstance(items, list)})
+
+        data = request.get_json(force=True, silent=True) or {}
+        try:
+            items = _clean_quick_items(data.get("items"))
+        except ValueError as exc:
+            return jsonify({"detail": str(exc)}), 400
+        shop.quick_items = json.dumps(items, ensure_ascii=False)
+        db.commit()
+        return jsonify({"items": items, "is_default": False})
     finally:
         db.close()
 
